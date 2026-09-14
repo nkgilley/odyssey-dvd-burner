@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Odyssey DVD Master</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="top-header">
+      <div class="brand">
+        <div class="logo-disc">💿</div>
+        <div>
+          <h1>Odyssey DVD Master</h1>
+          <p class="subtitle">Car-Compliant DVD Authoring for Honda Odyssey</p>
+        </div>
+      </div>
+      <div class="header-status">
+        <div id="drive-badge" class="badge badge-neutral">
+          <span class="status-dot"></span>
+          <span id="drive-text">Checking Drive...</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="workspace">
+      <!-- Left Column: Media Browser -->
+      <section class="card browser-panel">
+        <div class="card-header">
+          <div class="tabs">
+            <button id="tab-movies" class="tab-btn active" onclick="switchRoot('Movies')">🎬 Movies</button>
+            <button id="tab-tv" class="tab-btn" onclick="switchRoot('TV Shows')">📺 TV Shows</button>
+          </div>
+          <div class="search-box">
+            <input type="text" id="search-input" placeholder="Search titles..." oninput="debounceSearch()">
+            <button id="clear-search-btn" class="clear-btn" onclick="clearSearch()" style="display:none;">✕</button>
+          </div>
+        </div>
+
+        <!-- Breadcrumbs -->
+        <div id="breadcrumbs" class="breadcrumbs">
+          <span class="crumb" onclick="navigateTo('')">Root</span>
+        </div>
+
+        <!-- Directory / Search Listing -->
+        <div id="file-list" class="file-list">
+          <div class="loading-spinner">Loading files...</div>
+        </div>
+      </section>
+
+      <!-- Right Column: Queue, Capacity & Burn -->
+      <section class="queue-panel">
+        <!-- Capacity Gauge Card -->
+        <div class="card capacity-card">
+          <div class="gauge-header">
+            <h3>Disc Space & Quality</h3>
+            <span id="quality-badge" class="badge badge-success">Ready</span>
+          </div>
+
+          <div class="meter-wrapper">
+            <div class="meter-bar">
+              <div id="meter-fill" class="meter-fill" style="width: 0%;"></div>
+            </div>
+            <div class="meter-labels">
+              <span id="space-text">0 MB / 4,400 MB</span>
+              <span id="percentage-text">0% Used</span>
+            </div>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-box">
+              <span class="metric-label">Runtime</span>
+              <span id="runtime-val" class="metric-val">0m</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Target Bitrate</span>
+              <span id="bitrate-val" class="metric-val">-</span>
+            </div>
+            <div class="metric-box">
+              <span class="metric-label">Titles</span>
+              <span id="titles-val" class="metric-val">0</span>
+            </div>
+          </div>
+
+          <div id="warning-box" class="warning-box" style="display: none;"></div>
+        </div>
+
+        <!-- Selected Titles Card -->
+        <div class="card selected-card">
+          <div class="card-header">
+            <h3>Selected Titles (Order of Play)</h3>
+            <div style="display: flex; gap: 8px;">
+              <button class="btn btn-sm btn-secondary" onclick="sortQueue()" title="Sort naturally by Episode / Name">🔤 Sort (A-Z / Ep)</button>
+              <button class="btn btn-sm btn-ghost" onclick="clearQueue()">Clear All</button>
+            </div>
+          </div>
+
+          <div id="queue-list" class="queue-list">
+            <div class="empty-queue">
+              <div class="empty-icon">📁</div>
+              <p>No movies selected yet</p>
+              <span class="subtext">Browse or search on the left and click "+" to add</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Burn Action Card -->
+        <div class="card action-card">
+          <div class="action-options">
+            <div class="input-group">
+              <label for="disc-label">Disc Label</label>
+              <input type="text" id="disc-label" value="ODYSSEY_DVD" maxlength="24">
+            </div>
+            <div class="input-group">
+              <label for="burn-speed">Burn Speed</label>
+              <select id="burn-speed">
+                <option value="4" selected>4x (Safest for Car Lasers)</option>
+                <option value="2">2x (Maximum Precision)</option>
+                <option value="8">8x (Fastest)</option>
+              </select>
+            </div>
+          </div>
+
+          <button id="burn-btn" class="btn btn-primary btn-burn" onclick="startBurn()" disabled>
+            🔥 Burn DVD for Honda Odyssey
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Burn Progress Modal / Overlay -->
+    <div id="burn-modal" class="modal-overlay" style="display: none;">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="burn-modal-title">Burning DVD...</h2>
+          <span id="burn-modal-status" class="badge badge-info">In Progress</span>
+        </div>
+
+        <div class="modal-body">
+          <p id="current-step-text" class="step-text">Starting pipeline...</p>
+          <div class="meter-wrapper">
+            <div class="meter-bar large">
+              <div id="burn-progress-bar" class="meter-fill" style="width: 0%;"></div>
+            </div>
+            <div class="meter-labels">
+              <span id="burn-percent-text">0%</span>
+            </div>
+          </div>
+
+          <div class="log-console-wrapper">
+            <div class="console-header">Pipeline Logs</div>
+            <div id="log-console" class="log-console"></div>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button id="close-modal-btn" class="btn btn-secondary" onclick="closeBurnModal()" style="display: none;">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

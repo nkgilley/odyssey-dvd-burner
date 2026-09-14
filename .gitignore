@@ -1,0 +1,30 @@
+# Python
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Application data & logs
+.library_cache.json
+server.log
+*.log
+.env
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Temporary staging
+/tmp/
+*.iso
+*.mpg
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*.swo

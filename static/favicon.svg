@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <!-- Metallic Base Gradient -->
+    <radialGradient id="discBase" cx="50%" cy="50%" r="50%" fx="35%" fy="35%">
+      <stop offset="0%" stop-color="#f8fafc"/>
+      <stop offset="35%" stop-color="#e2e8f0"/>
+      <stop offset="70%" stop-color="#cbd5e1"/>
+      <stop offset="90%" stop-color="#94a3b8"/>
+      <stop offset="100%" stop-color="#64748b"/>
+    </radialGradient>
+    
+    <!-- Optical DVD Rainbow Iridescence -->
+    <linearGradient id="rainbowSheen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="5%" stop-color="#f43f5e" stop-opacity="0.55"/>
+      <stop offset="25%" stop-color="#a855f7" stop-opacity="0.6"/>
+      <stop offset="45%" stop-color="#3b82f6" stop-opacity="0.6"/>
+      <stop offset="65%" stop-color="#10b981" stop-opacity="0.55"/>
+      <stop offset="85%" stop-color="#eab308" stop-opacity="0.55"/>
+      <stop offset="95%" stop-color="#f97316" stop-opacity="0.5"/>
+    </linearGradient>
+
+    <!-- Reflected light specular streak -->
+    <linearGradient id="specularGlare" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.8"/>
+      <stop offset="25%" stop-color="#ffffff" stop-opacity="0.3"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.0"/>
+      <stop offset="75%" stop-color="#ffffff" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle outer shadow -->
+  <circle cx="32" cy="33.5" r="29.5" fill="#000000" opacity="0.3"/>
+
+  <!-- Outer Disc Boundary -->
+  <circle cx="32" cy="32" r="29.5" fill="url(#discBase)" stroke="#475569" stroke-width="1"/>
+
+  <!-- DVD Prismatic Sheen -->
+  <circle cx="32" cy="32" r="29.5" fill="url(#rainbowSheen)"/>
+
+  <!-- Laser Track Grooves -->
+  <circle cx="32" cy="32" r="26.5" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="0.6"/>
+  <circle cx="32" cy="32" r="22.5" fill="none" stroke="#ffffff" stroke-opacity="0.2" stroke-width="0.5"/>
+  <circle cx="32" cy="32" r="17.5" fill="none" stroke="#ffffff" stroke-opacity="0.2" stroke-width="0.5"/>
+
+  <!-- Specular Reflection Flares -->
+  <path d="M 6 6 L 58 58" stroke="url(#specularGlare)" stroke-width="7" opacity="0.35" stroke-linecap="round"/>
+  <path d="M 58 6 L 6 58" stroke="url(#specularGlare)" stroke-width="4" opacity="0.2" stroke-linecap="round"/>
+
+  <!-- Clear Stacking / Clamping Ring -->
+  <circle cx="32" cy="32" r="13" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.75" opacity="0.9"/>
+  <circle cx="32" cy="32" r="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="0.5"/>
+
+  <!-- Center Spindle Hole -->
+  <circle cx="32" cy="32" r="5" fill="#0f172a" stroke="#334155" stroke-width="1.25"/>
+  <circle cx="32" cy="32" r="4.2" fill="#090d16"/>
+</svg>
