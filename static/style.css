@@ -240,6 +240,11 @@ body {
   flex-shrink: 0;
 }
 
+.file-series {
+  font-weight: 600;
+  color: #f1f5f9;
+}
+
 .file-name {
   font-size: 0.9rem;
   font-weight: 500;

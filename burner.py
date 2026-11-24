@@ -14,7 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 def natural_sort_key(s):
     if not isinstance(s, str):
         return [0]
-    return [int(text) if text.isdigit() else text.lower() for text in re.split(r"(\d+)", s)]
+    cleaned = re.sub(r"[\(\)\[\]_\.\-]+", " ", s)
+    cleaned = " ".join(cleaned.split()).lower()
+    return [int(text) if text.isdigit() else text for text in re.split(r"(\d+)", cleaned)]
 
 def probe_batch(paths: list[str]) -> list[dict]:
     with ThreadPoolExecutor(max_workers=8) as executor:
@@ -154,32 +156,168 @@ def browse_directory(root_dir: str, sub_path: str = "") -> dict:
     return result
 
 
+ROMAN_TO_ARABIC = {
+    "i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5",
+    "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10"
+}
+ARABIC_TO_ROMAN = {v: k for k, v in ROMAN_TO_ARABIC.items()}
+
+SCENE_TAGS = {
+    "1080p", "720p", "2160p", "4k", "x264", "x265", "h264", "h265", "hevc",
+    "bluray", "web-dl", "webrip", "dvdrip", "remux", "ddp5", "ddp2", "dts",
+    "aac", "aac2", "repack", "proper", "amzn", "dsnp", "nf", "btn", "hone",
+    "mkv", "mp4", "avi"
+}
+
+
+def clean_text(s: str) -> str:
+    """Normalizes text: lowercase, strip apostrophes, replace non-alphanumeric with spaces."""
+    if not s:
+        return ""
+    s = s.lower()
+    s = re.sub(r"['\’]", "", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    return " ".join(s.split())
+
+
+def normalize_numerals(text: str) -> str:
+    """Replaces Roman numerals with Arabic numerals in a text string."""
+    if not text:
+        return ""
+    words = text.split()
+    return " ".join(ROMAN_TO_ARABIC.get(w, w) for w in words)
+
+
+def enrich_index_item(item: dict) -> dict:
+    """Enriches an index item with parsed media metadata, series, season, episode, and search words."""
+    path = item.get("path", "")
+    rel_p = item.get("rel_path", "")
+    rel_parts = Path(rel_p).parts if rel_p else ()
+    name = item.get("name", "")
+    folder = item.get("folder", "")
+
+    path_lower = path.lower()
+    is_tv = (
+        "/tv shows/" in path_lower
+        or "/tv/" in path_lower
+        or "/shows/" in path_lower
+        or "season" in folder.lower()
+        or bool(re.search(r"[sS]\d+[eE]\d+", name))
+    )
+    is_movie = not is_tv and (
+        "/movies/" in path_lower
+        or "/movie/" in path_lower
+        or not folder.lower().startswith("season")
+    )
+    media_type = "TV" if is_tv else "Movie"
+
+    if is_tv:
+        series = rel_parts[0] if len(rel_parts) >= 1 else folder
+        season = rel_parts[1] if len(rel_parts) >= 3 else (folder if "season" in folder.lower() else "")
+    elif is_movie:
+        series = rel_parts[0] if len(rel_parts) >= 2 else folder
+        season = ""
+    else:
+        series = folder
+        season = ""
+
+    year = None
+    year_match = re.search(r"\b(19\d\d|20\d\d)\b", series if is_movie else folder)
+    if not year_match and is_movie:
+        year_match = re.search(r"\b(19\d\d|20\d\d)\b", name)
+    if year_match:
+        year = int(year_match.group(1))
+
+    if is_movie and year:
+        series_title = re.sub(r"\s*\(\s*(?:19|20)\d\d\s*\)\s*", "", series).strip()
+    else:
+        series_title = series
+
+    s_num, e_num = None, None
+    se = re.search(r"[sS](\d+)[eE](\d+)", name)
+    if se:
+        s_num, e_num = int(se.group(1)), int(se.group(2))
+    else:
+        x_match = re.search(r"\b(\d+)x(\d+)\b", name)
+        if x_match:
+            s_num, e_num = int(x_match.group(1)), int(x_match.group(2))
+        else:
+            ep_match = re.search(r"\b(?:episode|ep|\be)(\d+)\b", name, re.IGNORECASE)
+            if ep_match:
+                e_num = int(ep_match.group(1))
+
+    if s_num is None and season:
+        sm = re.search(r"(\d+)", season)
+        if sm:
+            s_num = int(sm.group(1))
+
+    words = set()
+    for text_part in [series_title, name, folder]:
+        words.update(clean_text(text_part).split())
+        for piece in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\d|\W|$)|\d+", text_part):
+            clean_piece = clean_text(piece)
+            if clean_piece:
+                words.add(clean_piece)
+
+    words.difference_update(SCENE_TAGS)
+
+    for w in list(words):
+        if w in ROMAN_TO_ARABIC:
+            words.add(ROMAN_TO_ARABIC[w])
+        elif w in ARABIC_TO_ROMAN:
+            words.add(ARABIC_TO_ROMAN[w])
+
+    clean_words_list = clean_text(series_title).split()
+    if len(clean_words_list) >= 2:
+        for i in range(len(clean_words_list) - 1):
+            words.add(clean_words_list[i] + clean_words_list[i + 1])
+
+    item["media_type"] = media_type
+    item["series"] = series_title
+    item["season"] = season
+    item["year"] = year
+    item["s_num"] = s_num
+    item["e_num"] = e_num
+    item["clean_title"] = clean_text(series_title)
+    item["clean_title_num"] = normalize_numerals(clean_text(series_title))
+    item["clean_name"] = clean_text(name)
+    item["words"] = words
+    return item
+
+
 def load_index_from_disk():
-    """Loads search index from disk cache if available."""
+    """Loads search index from disk cache if available and enriches items."""
     global _search_index
     if INDEX_CACHE_FILE.exists():
         try:
             with open(INDEX_CACHE_FILE, "r") as f:
                 _search_index = json.load(f)
+            for it in _search_index:
+                enrich_index_item(it)
             logger.info(f"Loaded {len(_search_index)} media items from disk cache.")
         except Exception as e:
             logger.error(f"Failed loading index cache: {e}")
 
 
 def save_index_to_disk():
-    """Saves current search index to disk cache."""
+    """Saves current search index to disk cache (omitting non-serializable set fields)."""
     try:
+        clean_save = []
+        for it in _search_index:
+            c = dict(it)
+            c.pop("words", None)
+            clean_save.append(c)
         with open(INDEX_CACHE_FILE, "w") as f:
-            json.dump(_search_index, f)
+            json.dump(clean_save, f)
         logger.info(f"Saved {len(_search_index)} media items to disk cache.")
     except Exception as e:
         logger.error(f"Failed saving index cache: {e}")
 
 
-def start_background_indexer(root_dirs: list[str]):
+def start_background_indexer(root_dirs: list[str], force: bool = False):
     """Background thread to index media files without blocking the server."""
     global _indexing_active
-    if _indexing_active:
+    if _indexing_active and not force:
         return
 
     def index_worker():
@@ -209,13 +347,15 @@ def start_background_indexer(root_dirs: list[str]):
                             rel_p = f
                             size = 0
 
-                        new_index.append({
+                        item = {
                             "name": f,
                             "path": full_p,
                             "rel_path": rel_p,
                             "folder": folder_name,
                             "size": size
-                        })
+                        }
+                        enrich_index_item(item)
+                        new_index.append(item)
 
         _search_index = new_index
         _indexing_active = False
@@ -226,26 +366,118 @@ def start_background_indexer(root_dirs: list[str]):
     t.start()
 
 
-def search_media(root_dirs: list[str], query: str, limit: int = 50) -> list[dict]:
-    """Ultra-fast (<1ms) in-memory search across indexed media."""
-    query = query.strip().lower()
+def search_media(root_dirs: list[str], query: str, root_filter: str = None, limit: int = 300) -> list[dict]:
+    """Ultra-fast, relevance-ranked, natural-sorted search across indexed media."""
+    query = query.strip()
     if not query:
         return []
 
     if not _search_index and not _indexing_active:
         start_background_indexer(root_dirs)
 
-    matches = []
-    # Search in-memory index
-    tokens = query.split()
-    for item in _search_index:
-        full_text = f"{item.get("folder", "")} {item.get("name", "")} {item.get("path", "")}".lower()
-        if all(token in full_text for token in tokens):
-            matches.append(item)
-            if len(matches) >= limit:
-                break
+    if _search_index and "words" not in _search_index[0]:
+        for it in _search_index:
+            enrich_index_item(it)
 
-    # If index is still empty on cold start, do a quick find
+    # 1. Parse structured season/episode/year patterns from query
+    q_season, q_episode = None, None
+    clean_q_str = query
+
+    se_match = re.search(r"\b[sS](\d+)[eE](\d+)\b", clean_q_str)
+    if se_match:
+        q_season, q_episode = int(se_match.group(1)), int(se_match.group(2))
+        clean_q_str = re.sub(r"\b[sS]\d+[eE]\d+\b", "", clean_q_str)
+    else:
+        s_match = re.search(r"\b(?:season\s*|s)(\d+)\b", clean_q_str, re.IGNORECASE)
+        if s_match:
+            q_season = int(s_match.group(1))
+            clean_q_str = re.sub(r"\b(?:season\s*|s)\d+\b", "", clean_q_str, flags=re.IGNORECASE)
+
+        ep_match = re.search(r"\b(?:episode\s*|ep\s*|e)(\d+)\b", clean_q_str, re.IGNORECASE)
+        if ep_match:
+            q_episode = int(ep_match.group(1))
+            clean_q_str = re.sub(r"\b(?:episode\s*|ep\s*|e)\d+\b", "", clean_q_str, flags=re.IGNORECASE)
+
+    q_year = None
+    year_match = re.search(r"\b(19\d\d|20\d\d)\b", clean_q_str)
+    if year_match:
+        q_year = int(year_match.group(1))
+
+    norm_q = clean_text(clean_q_str)
+    norm_q_num = normalize_numerals(norm_q)
+    q_words = norm_q.split()
+
+    matches = []
+    for item in _search_index:
+        if q_season is not None and item.get("s_num") != q_season:
+            continue
+        if q_episode is not None and item.get("e_num") != q_episode:
+            continue
+        if q_year is not None and item.get("year") != q_year and str(q_year) not in item.get("words", set()):
+            continue
+
+        item_words = item.get("words", set())
+        full_path_lower = item.get("path", "").lower()
+
+        matched_all = True
+        for qw in q_words:
+            if qw in item_words:
+                continue
+            if (qw in ROMAN_TO_ARABIC and ROMAN_TO_ARABIC[qw] in item_words) or (qw in ARABIC_TO_ROMAN and ARABIC_TO_ROMAN[qw] in item_words):
+                continue
+            # Prefix match for alphabetical tokens >= 3 letters
+            if not qw.isdigit() and len(qw) >= 3 and any(w.startswith(qw) for w in item_words):
+                continue
+            # Fallback for alphabetical tokens >= 3 letters in full path
+            if not qw.isdigit() and len(qw) >= 3 and qw in full_path_lower:
+                continue
+            matched_all = False
+            break
+
+        if not matched_all:
+            continue
+
+        score = 0
+        ct = item.get("clean_title", "")
+        ct_num = item.get("clean_title_num", "")
+        cn = item.get("clean_name", "")
+
+        # Prefer active tab (Movies vs TV Shows)
+        if root_filter:
+            rf = root_filter.lower().replace(" ", "")
+            if rf in item.get("path", "").lower().replace(" ", ""):
+                score += 2000
+
+        # Exact / prefix title matches
+        if norm_q:
+            if norm_q == ct or norm_q_num == ct_num:
+                score += 5000
+            elif ct.startswith(norm_q) or ct_num.startswith(norm_q_num):
+                score += 2500
+            elif norm_q in ct or norm_q_num in ct_num:
+                score += 1500
+            elif norm_q in cn:
+                score += 500
+
+            for qw in q_words:
+                if qw in ct.split() or qw in ct_num.split():
+                    score += 400
+                elif qw in cn.split():
+                    score += 100
+
+        if q_season is not None:
+            score += 1000
+        if q_episode is not None:
+            score += 1000
+        if q_year is not None and item.get("year") == q_year:
+            score += 800
+
+        if item.get("media_type") == "Movie":
+            score -= min(50, len(item.get("name", "")) // 4)
+
+        matches.append((score, item))
+
+    # Fallback to disk find if library was empty on cold start
     if not matches and len(_search_index) == 0:
         for r in root_dirs:
             root_path = Path(r)
@@ -257,20 +489,39 @@ def search_media(root_dirs: list[str], query: str, limit: int = 50) -> list[dict
                 for line in res.stdout.splitlines():
                     p = Path(line.strip())
                     if p.is_file() and p.suffix.lower() in MEDIA_EXTENSIONS:
-                        matches.append({
+                        it = {
                             "name": p.name,
                             "path": str(p),
                             "size": p.stat().st_size,
                             "rel_path": str(p.relative_to(root_path)),
                             "folder": p.parent.name
-                        })
-                        if len(matches) >= limit:
-                            break
+                        }
+                        enrich_index_item(it)
+                        matches.append((100, it))
             except Exception:
                 pass
 
-    matches.sort(key=lambda m: (natural_sort_key(m.get("folder", "")), natural_sort_key(m.get("name", ""))))
-    return matches
+    # Sort by score DESC, then series/title, year, season, episode, name
+    matches.sort(key=lambda x: (
+        -x[0],
+        natural_sort_key(x[1].get("series", "")),
+        x[1].get("year") or 0,
+        x[1].get("s_num") if x[1].get("s_num") is not None else 9999,
+        x[1].get("e_num") if x[1].get("e_num") is not None else 9999,
+        natural_sort_key(x[1].get("name", ""))
+    ))
+
+    # Strip non-serializable fields before returning
+    clean_results = []
+    for m in matches:
+        c = dict(m[1])
+        c.pop("words", None)
+        clean_results.append(c)
+
+    if limit and limit > 0:
+        clean_results = clean_results[:limit]
+
+    return clean_results
 
 
 # Load cache on module import

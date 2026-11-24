@@ -56,9 +56,27 @@ def api_search():
     if not query:
         return jsonify([])
 
+    root_key = request.args.get("root")
+    limit = request.args.get("limit", default=300, type=int)
+
     valid_roots = [r for r in ROOT_DIRECTORIES.values() if Path(r).exists()]
-    results = search_media(valid_roots, query, limit=50)
+    results = search_media(valid_roots, query, root_filter=root_key, limit=limit)
     return jsonify(results)
+
+
+@app.route("/api/index/status")
+def api_index_status():
+    from burner import _search_index, _indexing_active
+    return jsonify({
+        "total_items": len(_search_index),
+        "indexing": _indexing_active
+    })
+
+
+@app.route("/api/index/rebuild", methods=["POST"])
+def api_index_rebuild():
+    start_background_indexer(list(ROOT_DIRECTORIES.values()), force=True)
+    return jsonify({"status": "started"})
 
 
 @app.route("/api/probe", methods=["POST"])

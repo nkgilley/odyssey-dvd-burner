@@ -259,7 +259,7 @@ function debounceSearch() {
     const container = document.getElementById("file-list");
     container.innerHTML = '<div class="loading-spinner">Searching library...</div>';
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
+      const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&root=${encodeURIComponent(currentRoot)}&limit=300`);
       const results = await res.json();
       currentSearchResults = results;
       renderSearchResults(results);
@@ -288,7 +288,7 @@ function renderSearchResults(results) {
   const allBar = document.createElement("div");
   allBar.className = "bulk-action-bar";
   allBar.innerHTML = `
-    <span>Found <strong>${results.length}</strong> matching episodes/movies</span>
+    <span>Found <strong>${results.length}</strong> matching item${results.length === 1 ? '' : 's'}</span>
     <button class="btn btn-sm btn-primary" onclick="addAllSearchResults()">
       ➕ Add All ${results.length} Results
     </button>
@@ -300,12 +300,23 @@ function renderSearchResults(results) {
     const sizeMb = (f.size / (1024 * 1024)).toFixed(0);
     const item = document.createElement("div");
     item.className = "file-item";
+
+    let metaHtml = "";
+    if (f.media_type === "TV") {
+      const seriesDisplay = f.series || f.folder;
+      const seasonDisplay = f.season ? ` • ${escapeHtml(f.season)}` : "";
+      metaHtml = `<span class="badge badge-info" style="font-size: 0.7rem; padding: 2px 6px;">TV</span> <span class="file-series">${escapeHtml(seriesDisplay)}</span>${seasonDisplay} • ${sizeMb} MB`;
+    } else {
+      const yearDisplay = f.year ? `(${f.year}) • ` : "";
+      metaHtml = `<span class="badge badge-neutral" style="font-size: 0.7rem; padding: 2px 6px;">Movie</span> ${yearDisplay}${sizeMb} MB`;
+    }
+
     item.innerHTML = `
       <div class="file-info">
         <span class="file-icon">🎬</span>
         <div>
           <span class="file-name">${escapeHtml(f.name)}</span>
-          <span class="file-meta">${escapeHtml(f.folder)} • ${sizeMb} MB</span>
+          <span class="file-meta">${metaHtml}</span>
         </div>
       </div>
       <button class="add-btn" onclick="addToQueue('${escapeJs(f.path)}', '${escapeJs(f.name)}')" ${isAdded ? 'disabled' : ''}>
