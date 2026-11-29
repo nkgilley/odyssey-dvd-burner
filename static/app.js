@@ -232,6 +232,9 @@ async function addBatchVideos(paths) {
         entry.duration = probed.duration;
         entry.width = probed.width;
         entry.height = probed.height;
+        entry.audio_streams = probed.audio_streams || [];
+        entry.selected_audio_stream_index = probed.selected_audio_stream_index ?? null;
+        entry.selected_audio_label = probed.selected_audio_label || "";
         entry.probing = false;
       }
     });
@@ -351,6 +354,9 @@ async function addToQueue(path, name) {
     entry.duration = probed.duration;
     entry.width = probed.width;
     entry.height = probed.height;
+    entry.audio_streams = probed.audio_streams || [];
+    entry.selected_audio_stream_index = probed.selected_audio_stream_index ?? null;
+    entry.selected_audio_label = probed.selected_audio_label || "";
     entry.probing = false;
   } catch (err) {
     console.error("Probe failed:", err);
@@ -417,6 +423,24 @@ function renderQueue() {
   container.innerHTML = "";
   selectedQueue.forEach((item, idx) => {
     const mins = item.probing ? "Probing..." : `${Math.round(item.duration / 60)} mins`;
+
+    let audioHtml = "";
+    if (item.audio_streams && item.audio_streams.length > 1) {
+      const options = item.audio_streams.map(a => 
+        `<option value="${a.stream_index}" ${a.stream_index === item.selected_audio_stream_index ? 'selected' : ''}>${escapeHtml(a.label)}</option>`
+      ).join("");
+      audioHtml = `
+        <div class="queue-audio-selector">
+          <span class="audio-icon" title="Audio Track">🔊</span>
+          <select onchange="updateQueueAudioTrack(${idx}, this.value)" class="audio-dropdown" title="Audio Track Selection">
+            ${options}
+          </select>
+        </div>
+      `;
+    } else if (item.selected_audio_label) {
+      audioHtml = `<div class="file-meta-audio">🔊 ${escapeHtml(item.selected_audio_label)}</div>`;
+    }
+
     const div = document.createElement("div");
     div.className = "queue-item";
     div.innerHTML = `
@@ -425,6 +449,7 @@ function renderQueue() {
         <div>
           <span class="queue-name">${escapeHtml(item.filename)}</span>
           <span class="file-meta">${mins}</span>
+          ${audioHtml}
         </div>
       </div>
       <div class="queue-actions">
@@ -435,6 +460,17 @@ function renderQueue() {
     `;
     container.appendChild(div);
   });
+}
+
+function updateQueueAudioTrack(index, streamIndexStr) {
+  const streamIdx = parseInt(streamIndexStr, 10);
+  if (selectedQueue[index]) {
+    selectedQueue[index].selected_audio_stream_index = streamIdx;
+    const found = (selectedQueue[index].audio_streams || []).find(a => a.stream_index === streamIdx);
+    if (found) {
+      selectedQueue[index].selected_audio_label = found.label;
+    }
+  }
 }
 
 // Capacity Gauge Calculation

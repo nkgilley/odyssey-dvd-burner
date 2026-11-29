@@ -38,9 +38,93 @@ _search_index = []
 _indexing_active = False
 
 
+LANGUAGE_MAP = {
+    "eng": "English", "en": "English", "en-us": "English (US)", "en-gb": "English (UK)",
+    "fra": "French", "fre": "French", "fr": "French",
+    "spa": "Spanish", "es": "Spanish",
+    "deu": "German", "ger": "German", "de": "German",
+    "ita": "Italian", "it": "Italian",
+    "jpn": "Japanese", "ja": "Japanese",
+    "kor": "Korean", "ko": "Korean",
+    "zho": "Chinese", "chi": "Chinese", "zh": "Chinese",
+    "por": "Portuguese", "pt": "Portuguese",
+    "rus": "Russian", "ru": "Russian",
+    "und": "Unknown"
+}
+
+
+def format_audio_label(s: dict) -> str:
+    """Formats a human-readable audio stream label with language, title, and channels."""
+    lang_code = s.get("language", "und").lower()
+    lang_name = LANGUAGE_MAP.get(lang_code, lang_code.upper() if lang_code else "Unknown")
+    channels = s.get("channels", 2) or 2
+    ch_label = "5.1" if channels == 6 else ("7.1" if channels == 8 else ("Stereo" if channels == 2 else f"{channels}ch"))
+    title = s.get("title", "").strip()
+
+    parts = [lang_name]
+    if title and title.lower() != lang_name.lower():
+        parts.append(f"({title})")
+    parts.append(ch_label)
+    if s.get("is_commentary"):
+        parts.append("[Commentary]")
+    elif s.get("is_default"):
+        parts.append("[Default]")
+    return " ".join(parts)
+
+
+def select_best_audio_stream(audio_streams: list[dict]) -> dict | None:
+    """Selects the best audio stream defaulting strictly to English, prioritizing main tracks over commentary."""
+    if not audio_streams:
+        return None
+
+    def score_stream(s, audio_idx):
+        score = 0
+        lang = s.get("language", "und").lower().strip()
+        title = s.get("title", "").lower().strip()
+
+        is_comm = s.get("is_commentary", False) or any(
+            w in title for w in ["commentary", "director", "descriptive", "dvs", "description"]
+        )
+        if is_comm:
+            score -= 50000
+
+        is_eng = (
+            lang in ("eng", "en", "en-us", "en-gb", "english")
+            or any(w in title for w in ["english", "eng", "original"])
+        )
+
+        if is_eng:
+            score += 10000
+        elif lang in ("und", ""):
+            score += 2000
+        else:
+            # Foreign language (French, Spanish, etc.)
+            score += 1000
+
+        if s.get("is_default"):
+            score += 200
+
+        channels = s.get("channels", 2) or 2
+        if channels >= 6:
+            score += 100
+        elif channels >= 2:
+            score += 50
+
+        # Tie-breaker: earlier track preferred
+        score -= audio_idx
+        return score
+
+    scored = []
+    for idx, s in enumerate(audio_streams):
+        scored.append((score_stream(s, idx), idx, s))
+
+    scored.sort(key=lambda x: -x[0])
+    return scored[0][2]
+
+
 def probe_file(file_path: str) -> dict:
-    """Probes a video file with ffprobe and returns metadata."""
-    if file_path in _probe_cache:
+    """Probes a video file with ffprobe and returns metadata including audio streams."""
+    if file_path in _probe_cache and "audio_streams" in _probe_cache[file_path]:
         return _probe_cache[file_path]
 
     p = Path(file_path)
@@ -50,7 +134,7 @@ def probe_file(file_path: str) -> dict:
     cmd = [
         "ffprobe",
         "-v", "error",
-        "-show_entries", "format=duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,r_frame_rate,channels",
+        "-show_entries", "format=duration,size,bit_rate:stream=index,codec_type,codec_name,width,height,r_frame_rate,channels:stream_tags=language,title:stream_disposition=default,comment,forced,dub,visual_impaired",
         "-of", "json",
         file_path
     ]
@@ -67,6 +151,9 @@ def probe_file(file_path: str) -> dict:
             "width": 0,
             "height": 0,
             "display_name": p.stem,
+            "audio_streams": [],
+            "selected_audio_stream_index": None,
+            "selected_audio_label": "",
         }
 
     duration = float(data.get("format", {}).get("duration", 0.0))
@@ -74,11 +161,40 @@ def probe_file(file_path: str) -> dict:
 
     width = 0
     height = 0
+    audio_streams = []
+    audio_idx = 0
     for s in data.get("streams", []):
-        if s.get("codec_type") == "video":
+        c_type = s.get("codec_type")
+        if c_type == "video" and width == 0:
             width = s.get("width", 0)
             height = s.get("height", 0)
-            break
+        elif c_type == "audio":
+            tags = s.get("tags") or {}
+            disp = s.get("disposition") or {}
+            lang = str(tags.get("language", "und")).lower().strip()
+            title = str(tags.get("title", "")).strip()
+            is_comm = (
+                disp.get("comment", 0) == 1
+                or disp.get("visual_impaired", 0) == 1
+                or any(w in title.lower() for w in ["commentary", "director", "descriptive", "dvs", "description"])
+            )
+            st_info = {
+                "stream_index": s.get("index"),
+                "audio_index": audio_idx,
+                "codec": s.get("codec_name"),
+                "channels": s.get("channels", 2) or 2,
+                "language": lang,
+                "title": title,
+                "is_default": disp.get("default", 0) == 1,
+                "is_commentary": is_comm,
+            }
+            st_info["label"] = format_audio_label(st_info)
+            audio_streams.append(st_info)
+            audio_idx += 1
+
+    best_audio = select_best_audio_stream(audio_streams)
+    selected_stream_idx = best_audio["stream_index"] if best_audio else None
+    selected_label = best_audio["label"] if best_audio else "No audio"
 
     result = {
         "path": file_path,
@@ -88,6 +204,9 @@ def probe_file(file_path: str) -> dict:
         "width": width,
         "height": height,
         "display_name": p.stem,
+        "audio_streams": audio_streams,
+        "selected_audio_stream_index": selected_stream_idx,
+        "selected_audio_label": selected_label,
     }
     _probe_cache[file_path] = result
     return result
@@ -696,10 +815,43 @@ class BurnManager:
                 out_mpg = scratch / f"title_{idx}.mpg"
                 vf = "scale=720:480:force_original_aspect_ratio=decrease,pad=720:480:(ow-iw)/2:(oh-ih)/2,setsar=32/27,setdar=16/9"
 
+                # Audio stream selection: default to English
+                target_audio_idx = item.get("selected_audio_stream_index")
+                if target_audio_idx is None:
+                    target_audio_idx = item.get("audio_stream_index")
+
+                selected_audio = None
+                try:
+                    local_probe = probe_file(str(local_src))
+                    audio_streams = local_probe.get("audio_streams", [])
+                    if target_audio_idx is not None:
+                        for a in audio_streams:
+                            if a.get("stream_index") == target_audio_idx:
+                                selected_audio = a
+                                break
+                    if not selected_audio:
+                        selected_audio = select_best_audio_stream(audio_streams)
+                except Exception as e:
+                    self.log(f"Notice: ffprobe on {local_src.name} encountered error: {e}")
+                    selected_audio = None
+
+                if selected_audio:
+                    a_idx = selected_audio["stream_index"]
+                    a_label = selected_audio.get("label", "Audio")
+                    self.log(f"Title {idx} audio: mapping Stream #{a_idx} [{a_label}]")
+                    ffmpeg_audio_inputs = []
+                    audio_map_args = ["-map", f"0:{a_idx}"]
+                else:
+                    self.log(f"Warning: No audio stream found for Title {idx}. Generating silent stereo AC-3 track.")
+                    ffmpeg_audio_inputs = ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
+                    audio_map_args = ["-map", "1:a:0"]
+
                 ffmpeg_cmd = [
                     "ffmpeg", "-y",
                     "-i", str(local_src),
-                    "-map", "0:v:0", "-map", "0:a:0",
+                    *ffmpeg_audio_inputs,
+                    "-map", "0:v:0",
+                    *audio_map_args,
                     "-vf", vf,
                     "-target", "ntsc-dvd",
                     "-b:v", f"{video_bitrate}k",
@@ -711,7 +863,10 @@ class BurnManager:
                     "-ar", "48000",
                     str(out_mpg)
                 ]
-                subprocess.run(ffmpeg_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                res = subprocess.run(ffmpeg_cmd, capture_output=True, text=True)
+                if res.returncode != 0:
+                    self.log(f"Transcoding failed for Title {idx}: {res.stderr}")
+                    raise RuntimeError(f"FFmpeg transcode failed for Title {idx}:\n{res.stderr[-500:]}")
                 self.log(f"Transcoded Title {idx} successfully ({out_mpg.stat().st_size // (1024*1024)} MB)")
 
                 local_src.unlink(missing_ok=True)
