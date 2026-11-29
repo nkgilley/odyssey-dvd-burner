@@ -14,6 +14,9 @@ from burner import (
     calculate_metrics,
     burn_manager,
     start_background_indexer,
+    load_history,
+    delete_history_item,
+    clear_history,
     MEDIA_EXTENSIONS,
     DVD_SAFE_CAPACITY_MB,
 )
@@ -197,6 +200,25 @@ def api_burn_events():
             time.sleep(1.5)
 
     return Response(event_stream(), mimetype="text/event-stream")
+
+
+@app.route("/api/history")
+def api_history():
+    return jsonify(load_history())
+
+
+@app.route("/api/history/<burn_id>", methods=["DELETE"])
+def api_delete_history(burn_id):
+    success = delete_history_item(burn_id)
+    if success:
+        return jsonify({"success": True, "message": "Burn history item deleted"})
+    return jsonify({"error": "Item not found"}), 404
+
+
+@app.route("/api/history/clear", methods=["POST"])
+def api_clear_history():
+    clear_history()
+    return jsonify({"success": True, "message": "Burn history cleared"})
 
 
 if __name__ == "__main__":

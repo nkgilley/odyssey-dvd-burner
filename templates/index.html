@@ -22,6 +22,9 @@
         </div>
       </div>
       <div class="header-status">
+        <button id="history-btn" class="btn btn-sm btn-secondary history-btn" onclick="openHistoryModal()">
+          <span class="btn-icon">📜</span> Burn History
+        </button>
         <div id="drive-badge" class="badge badge-neutral">
           <span class="status-dot"></span>
           <span id="drive-text">Checking Drive...</span>
@@ -162,6 +165,35 @@
 
         <div class="modal-footer">
           <button id="close-modal-btn" class="btn btn-secondary" onclick="closeBurnModal()" style="display: none;">Close</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- History Modal / Overlay -->
+    <div id="history-modal" class="modal-overlay" style="display: none;" onclick="handleHistoryBackdropClick(event)">
+      <div class="modal-card history-modal-card">
+        <div class="modal-header">
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <span style="font-size: 1.4rem;">📜</span>
+            <div>
+              <h2 style="font-size: 1.25rem;">Burn History</h2>
+              <p class="subtitle" style="font-size: 0.8rem; margin: 0; color: var(--text-muted);">Past DVDs authored and burned</p>
+            </div>
+          </div>
+          <button class="modal-close-btn" onclick="closeHistoryModal()" title="Close">✕</button>
+        </div>
+
+        <div class="modal-body history-modal-body">
+          <div id="history-loading" class="loading-spinner" style="display: none;">Loading history...</div>
+          <div id="history-list" class="history-list"></div>
+        </div>
+
+        <div class="modal-footer history-modal-footer">
+          <span id="history-count" class="history-count-text">0 past burns</span>
+          <div style="display: flex; gap: 10px;">
+            <button id="clear-history-btn" class="btn btn-sm btn-ghost text-danger" onclick="clearAllHistory()">Clear History</button>
+            <button class="btn btn-sm btn-secondary" onclick="closeHistoryModal()">Close</button>
+          </div>
         </div>
       </div>
     </div>

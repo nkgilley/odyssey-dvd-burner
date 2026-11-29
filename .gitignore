@@ -8,6 +8,7 @@ __pycache__/
 
 # Application data & logs
 .library_cache.json
+burn_history.json
 server.log
 *.log
 .env

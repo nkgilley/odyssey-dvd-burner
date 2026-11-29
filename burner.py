@@ -2,10 +2,12 @@ import os
 import re
 import json
 import time
+import uuid
 import shutil
 import logging
 import threading
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 
@@ -29,6 +31,228 @@ MEDIA_EXTENSIONS = {".mkv", ".mp4", ".avi", ".m4v", ".ts", ".mov", ".mpg", ".mpe
 DVD_SAFE_CAPACITY_MB = 4400.0  # Safe DVD-5 target (4.38 GiB)
 DEFAULT_SCRATCH_DIR = Path(os.getenv("SCRATCH_DIR", "/tmp/odyssey_burner"))
 INDEX_CACHE_FILE = Path(__file__).resolve().parent / ".library_cache.json"
+HISTORY_FILE = Path(__file__).resolve().parent / "burn_history.json"
+_history_lock = threading.Lock()
+
+
+def init_history_from_logs_if_empty() -> list[dict]:
+    """Parse server.log to populate initial burn history if burn_history.json does not exist."""
+    log_path = Path(__file__).resolve().parent / "server.log"
+    if not log_path.exists():
+        return []
+
+    # Map filename -> path from library cache if available
+    name_to_path = {}
+    if INDEX_CACHE_FILE.exists():
+        try:
+            with open(INDEX_CACHE_FILE, "r", encoding="utf-8") as f:
+                for item in json.load(f):
+                    name_to_path[Path(item["path"]).name] = item["path"]
+        except Exception:
+            pass
+
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except Exception as e:
+        logger.error(f"Could not read server.log: {e}")
+        return []
+
+    date_pat = re.compile(r"\[(\d{1,2}/\w{3}/\d{4})")
+    current_date_str = None
+    burns = []
+    curr = None
+
+    for line in lines:
+        dm = date_pat.search(line)
+        if dm:
+            current_date_str = dm.group(1)
+
+        if "Starting DVD creation" in line:
+            tm = re.search(r"\[(\d{2}:\d{2}:\d{2})\]", line)
+            time_str = tm.group(1) if tm else "00:00:00"
+            dt = None
+            if current_date_str:
+                try:
+                    dt = datetime.strptime(f"{current_date_str} {time_str}", "%d/%b/%Y %H:%M:%S")
+                except Exception:
+                    pass
+            if not dt:
+                dt = datetime.now()
+
+            curr = {
+                "id": f"burn_{dt.strftime('%Y%m%d_%H%M%S')}_{len(burns)+1:02d}",
+                "timestamp": dt.isoformat(),
+                "formatted_date": dt.strftime("%b %d, %Y, %I:%M %p"),
+                "disc_label": "ODYSSEY_DVD",
+                "speed": 4,
+                "status": "interrupted",
+                "iso_size_mb": 0,
+                "duration_seconds": 0,
+                "titles": [],
+                "error": None,
+            }
+            burns.append(curr)
+
+        elif curr:
+            if "Processing Title" in line:
+                m = re.search(r"Processing Title \d+/\d+: (.+)", line)
+                if m:
+                    fname = m.group(1).strip()
+                    curr["titles"].append({
+                        "name": fname,
+                        "path": name_to_path.get(fname, "")
+                    })
+            elif "Title " in line and "audio: mapping Stream" in line:
+                m = re.search(r"Title (\d+) audio: mapping (Stream #[^\]]+\])", line)
+                if m:
+                    t_idx = int(m.group(1)) - 1
+                    if 0 <= t_idx < len(curr["titles"]):
+                        curr["titles"][t_idx]["audio_track"] = m.group(2)
+            elif "Compliant ISO mastered successfully:" in line:
+                m = re.search(r"Compliant ISO mastered successfully: (\d+) MB", line)
+                if m:
+                    curr["iso_size_mb"] = int(m.group(1))
+            elif "Burn completed successfully" in line or "DVD is ready" in line:
+                curr["status"] = "completed"
+            elif "ERROR:" in line or "failed" in line:
+                if curr["status"] != "completed":
+                    curr["status"] = "failed"
+                    m = re.search(r"(?:ERROR:|failed:?)\s*(.+)", line)
+                    if m:
+                        curr["error"] = m.group(1).strip()
+
+    # Determine better labels from titles if available
+    for b in burns:
+        if b["titles"]:
+            first_title = b["titles"][0]["name"]
+            stem = Path(first_title).stem
+            clean = re.sub(r"(\.1080p|\.720p|\.BluRay|\.WEB|\.x264|\.DD5|\.AAC).*$", "", stem, flags=re.IGNORECASE)
+            clean = clean.replace(".", " ").strip()[:24]
+            b["disc_label"] = clean or stem[:24]
+
+    # Newest burns first
+    burns.reverse()
+
+    try:
+        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(burns, f, indent=2, ensure_ascii=False)
+        logger.info(f"Initialized {len(burns)} past burns from server.log into {HISTORY_FILE.name}")
+    except Exception as e:
+        logger.error(f"Could not write initial history file: {e}")
+
+    return burns
+
+
+def load_history() -> list[dict]:
+    """Load burn history from burn_history.json, initializing from server.log if empty."""
+    with _history_lock:
+        if not HISTORY_FILE.exists():
+            return init_history_from_logs_if_empty()
+        try:
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                history = json.load(f)
+                if not isinstance(history, list):
+                    return []
+                return history
+        except Exception as e:
+            logger.error(f"Failed to load burn history: {e}")
+            return []
+
+
+def save_history(history: list[dict]):
+    """Save burn history to burn_history.json."""
+    with _history_lock:
+        try:
+            with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+                json.dump(history, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            logger.error(f"Failed to save burn history: {e}")
+
+
+def delete_history_item(burn_id: str) -> bool:
+    """Delete a single history entry by burn_id."""
+    with _history_lock:
+        try:
+            if not HISTORY_FILE.exists():
+                return False
+            with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                history = json.load(f)
+            new_history = [b for b in history if b.get("id") != burn_id]
+            if len(new_history) != len(history):
+                with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+                    json.dump(new_history, f, indent=2, ensure_ascii=False)
+                return True
+            return False
+        except Exception as e:
+            logger.error(f"Failed to delete history item: {e}")
+            return False
+
+
+def clear_history() -> bool:
+    """Clear all burn history."""
+    with _history_lock:
+        try:
+            with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+                json.dump([], f, indent=2)
+            return True
+        except Exception as e:
+            logger.error(f"Failed to clear history: {e}")
+            return False
+
+
+def record_burn_history(
+    items: list[dict],
+    disc_label: str,
+    speed: int,
+    status: str,
+    iso_size_mb: int = 0,
+    error: str = None,
+    duration_seconds: int = 0,
+    titles_info: list[dict] = None
+) -> dict:
+    """Record a completed or failed burn to history."""
+    now = datetime.now()
+    burn_id = f"burn_{now.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+
+    if not titles_info:
+        titles_info = []
+        for it in items:
+            p = it.get("path", "")
+            titles_info.append({
+                "name": Path(p).name if p else it.get("name", "Unknown Title"),
+                "path": p,
+                "audio_track": it.get("selected_audio_label") or it.get("audio_label")
+            })
+
+    entry = {
+        "id": burn_id,
+        "timestamp": now.isoformat(),
+        "formatted_date": now.strftime("%b %d, %Y, %I:%M %p"),
+        "disc_label": disc_label or "ODYSSEY_DVD",
+        "speed": speed,
+        "status": status,
+        "iso_size_mb": iso_size_mb,
+        "duration_seconds": duration_seconds,
+        "titles": titles_info,
+        "error": error,
+    }
+
+    with _history_lock:
+        try:
+            history = []
+            if HISTORY_FILE.exists():
+                try:
+                    with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+                        history = json.load(f)
+                except Exception:
+                    history = []
+            history.insert(0, entry)
+            with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+                json.dump(history, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            logger.error(f"Failed to record burn history: {e}")
+
+    return entry
 
 _probe_cache = {}
 _dir_cache = {}
@@ -761,6 +985,7 @@ class BurnManager:
             self.logs = []
             self.error_message = None
             self._cancel_flag = False
+            self._burn_start_time = time.time()
 
         self._thread = threading.Thread(
             target=self._run_pipeline,
@@ -790,6 +1015,7 @@ class BurnManager:
             self.log(f"Starting DVD creation for {num_titles} title(s). Target bitrate: {video_bitrate} kbps")
 
             title_mpg_paths = []
+            titles_info = []
 
             for idx, item in enumerate(items, start=1):
                 src_path = Path(item["path"])
@@ -841,10 +1067,18 @@ class BurnManager:
                     self.log(f"Title {idx} audio: mapping Stream #{a_idx} [{a_label}]")
                     ffmpeg_audio_inputs = []
                     audio_map_args = ["-map", f"0:{a_idx}"]
+                    audio_track_desc = f"Stream #{a_idx} [{a_label}]"
                 else:
                     self.log(f"Warning: No audio stream found for Title {idx}. Generating silent stereo AC-3 track.")
                     ffmpeg_audio_inputs = ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000"]
                     audio_map_args = ["-map", "1:a:0"]
+                    audio_track_desc = "AC-3 (Stereo, Synthesized)"
+
+                titles_info.append({
+                    "name": src_path.name,
+                    "path": str(src_path),
+                    "audio_track": audio_track_desc
+                })
 
                 ffmpeg_cmd = [
                     "ffmpeg", "-y",
@@ -968,11 +1202,39 @@ class BurnManager:
             iso_path.unlink(missing_ok=True)
             shutil.rmtree(scratch, ignore_errors=True)
 
+            duration = int(time.time() - getattr(self, "_burn_start_time", time.time()))
+            try:
+                record_burn_history(
+                    items=items,
+                    disc_label=clean_label,
+                    speed=burn_speed,
+                    status="completed",
+                    iso_size_mb=iso_size_mb,
+                    duration_seconds=duration,
+                    titles_info=titles_info
+                )
+            except Exception as hist_err:
+                logger.error(f"Failed to record completed burn in history: {hist_err}")
+
             self._set_status("completed", "Burn completed successfully! Disc ejected.", 100)
             self.log("🎉 DVD is ready for your Honda Odyssey!")
 
         except Exception as e:
             logger.exception("Burn pipeline failed")
+            duration = int(time.time() - getattr(self, "_burn_start_time", time.time()))
+            try:
+                record_burn_history(
+                    items=items,
+                    disc_label=disc_label,
+                    speed=burn_speed,
+                    status="failed",
+                    error=str(e),
+                    duration_seconds=duration,
+                    titles_info=titles_info if "titles_info" in locals() and titles_info else None
+                )
+            except Exception as hist_err:
+                logger.error(f"Failed to record failed burn in history: {hist_err}")
+
             with self.lock:
                 self.status = "error"
                 self.error_message = str(e)
@@ -982,3 +1244,9 @@ class BurnManager:
 
 
 burn_manager = BurnManager()
+
+# Pre-populate history from server.log if burn_history.json does not exist yet
+try:
+    load_history()
+except Exception as e:
+    logger.error(f"Failed to initialize burn history: {e}")

@@ -646,3 +646,203 @@ function escapeJs(str) {
   if (!str) return "";
   return str.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 }
+
+// ----------------------------------------------------
+// Burn History
+// ----------------------------------------------------
+let cachedHistory = [];
+
+async function openHistoryModal() {
+  const modal = document.getElementById("history-modal");
+  const loading = document.getElementById("history-loading");
+  const list = document.getElementById("history-list");
+
+  modal.style.display = "flex";
+  loading.style.display = "block";
+  list.innerHTML = "";
+
+  try {
+    const res = await fetch("/api/history");
+    if (!res.ok) throw new Error("Failed to load history");
+    cachedHistory = await res.json();
+    renderHistory(cachedHistory);
+  } catch (err) {
+    list.innerHTML = `<div class="empty-queue" style="padding: 30px;"><p>Failed to load burn history: ${escapeHtml(err.message)}</p></div>`;
+  } finally {
+    loading.style.display = "none";
+  }
+}
+
+function closeHistoryModal() {
+  const modal = document.getElementById("history-modal");
+  if (modal) modal.style.display = "none";
+}
+
+function handleHistoryBackdropClick(event) {
+  if (event.target && event.target.id === "history-modal") {
+    closeHistoryModal();
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeHistoryModal();
+  }
+});
+
+function renderHistory(burns) {
+  const list = document.getElementById("history-list");
+  const countEl = document.getElementById("history-count");
+
+  const total = burns ? burns.length : 0;
+  countEl.textContent = `${total} past burn${total === 1 ? "" : "s"}`;
+
+  if (!burns || burns.length === 0) {
+    list.innerHTML = `
+      <div class="empty-queue" style="padding: 40px 20px;">
+        <div class="empty-icon">📜</div>
+        <p>No burn history recorded yet</p>
+        <span class="subtext">Completed and attempted burns will appear here automatically</span>
+      </div>
+    `;
+    return;
+  }
+
+  list.innerHTML = burns.map(burn => {
+    let statusBadge = '<span class="badge badge-neutral">Unknown</span>';
+    if (burn.status === "completed") {
+      statusBadge = '<span class="badge badge-success">✓ Completed</span>';
+    } else if (burn.status === "failed") {
+      statusBadge = '<span class="badge badge-danger">✕ Failed</span>';
+    } else if (burn.status === "interrupted") {
+      statusBadge = '<span class="badge badge-warning">⚠ Interrupted</span>';
+    }
+
+    const titlesCount = burn.titles ? burn.titles.length : 0;
+    const hasPaths = burn.titles && burn.titles.some(t => t.path);
+
+    let durationStr = "";
+    if (burn.duration_seconds && burn.duration_seconds > 0) {
+      const mins = Math.floor(burn.duration_seconds / 60);
+      const secs = burn.duration_seconds % 60;
+      durationStr = `${mins}m ${secs}s`;
+    }
+
+    const isoStr = burn.iso_size_mb && burn.iso_size_mb > 0
+      ? `${burn.iso_size_mb.toLocaleString()} MB`
+      : "";
+
+    const speedStr = burn.speed ? `${burn.speed}x` : "4x";
+
+    return `
+      <div class="history-card" id="history-item-${escapeHtml(burn.id)}">
+        <div class="history-card-header">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <span class="history-label">${escapeHtml(burn.disc_label || "ODYSSEY_DVD")}</span>
+            ${statusBadge}
+          </div>
+          <span class="history-date">${escapeHtml(burn.formatted_date || "")}</span>
+        </div>
+
+        <div class="history-meta-bar">
+          <span>🎬 ${titlesCount} title${titlesCount === 1 ? "" : "s"}</span>
+          ${isoStr ? `<span>💾 ${isoStr}</span>` : ""}
+          <span>⚡ ${speedStr} write</span>
+          ${durationStr ? `<span>⏱️ ${durationStr}</span>` : ""}
+        </div>
+
+        ${burn.titles && burn.titles.length > 0 ? `
+          <div class="history-titles-list">
+            ${burn.titles.map((t, idx) => `
+              <div class="history-title-row">
+                <span class="history-title-name" title="${escapeHtml(t.name || t.path || '')}">
+                  <span class="history-title-num">${idx + 1}.</span> ${escapeHtml(t.name || t.path || 'Unknown')}
+                </span>
+                ${t.audio_track ? `<span class="history-audio-tag">${escapeHtml(t.audio_track)}</span>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        ` : ""}
+
+        ${burn.error ? `
+          <div class="history-error-box">
+            <strong>Error:</strong> ${escapeHtml(burn.error)}
+          </div>
+        ` : ""}
+
+        <div class="history-actions">
+          ${hasPaths ? `
+            <button class="btn btn-sm btn-primary" onclick="loadHistoryIntoQueue('${escapeJs(burn.id)}')">
+              📥 Load into Queue
+            </button>
+          ` : `
+            <button class="btn btn-sm btn-secondary" disabled title="Source files unavailable">
+              Path Unavailable
+            </button>
+          `}
+          <button class="btn btn-sm btn-ghost text-danger" onclick="deleteHistoryItem('${escapeJs(burn.id)}')" title="Delete entry">
+            🗑️ Delete
+          </button>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+async function loadHistoryIntoQueue(burnId) {
+  const burn = cachedHistory.find(b => b.id === burnId);
+  if (!burn || !burn.titles) return;
+
+  const validPaths = burn.titles.map(t => t.path).filter(Boolean);
+  if (validPaths.length === 0) {
+    alert("No valid file paths found for this historical burn.");
+    return;
+  }
+
+  // Set disc label if custom
+  if (burn.disc_label && burn.disc_label !== "ODYSSEY_DVD") {
+    const labelInput = document.getElementById("disc-label");
+    if (labelInput) labelInput.value = burn.disc_label;
+  }
+
+  // Set speed if recorded
+  if (burn.speed) {
+    const speedSelect = document.getElementById("burn-speed");
+    if (speedSelect) speedSelect.value = String(burn.speed);
+  }
+
+  closeHistoryModal();
+
+  // Load into queue using existing batch addition logic
+  await addBatchVideos(validPaths);
+}
+
+async function deleteHistoryItem(burnId) {
+  try {
+    const res = await fetch(`/api/history/${encodeURIComponent(burnId)}`, {
+      method: "DELETE"
+    });
+    if (!res.ok) throw new Error("Failed to delete history item");
+
+    cachedHistory = cachedHistory.filter(b => b.id !== burnId);
+    renderHistory(cachedHistory);
+  } catch (err) {
+    alert(`Could not delete history item: ${err.message}`);
+  }
+}
+
+async function clearAllHistory() {
+  if (!confirm("Are you sure you want to clear your entire burn history?")) {
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/history/clear", { method: "POST" });
+    if (!res.ok) throw new Error("Failed to clear history");
+
+    cachedHistory = [];
+    renderHistory(cachedHistory);
+  } catch (err) {
+    alert(`Could not clear history: ${err.message}`);
+  }
+}
